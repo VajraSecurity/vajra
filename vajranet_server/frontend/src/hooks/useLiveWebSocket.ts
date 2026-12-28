@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { NODES_WS_BASE } from '../api/urls';
 import { stripLineBreaks } from '../lib/utils';
+import { debugLog } from '../lib/debugLog';
 /*  Types matching the backend LiveData shape                          */
 
 export interface NodeStatus {
@@ -287,7 +288,7 @@ export const useLiveWebSocket = (
             ws?.close();
             return;
           }
-          console.log('[LiveWS] Connected');
+          debugLog('[LiveWS] Connected');
           connectionWasOpen = true;
           setConnected(true);
           reconnectAttempt = 0; // reset backoff on successful connection
@@ -440,7 +441,7 @@ export const useLiveWebSocket = (
             return;
           }
 
-          console.log(
+          debugLog(
             `[LiveWS] Disconnected (code: ${event.code}, reason: ${event.reason})`
           );
           setConnected(false);
@@ -450,7 +451,7 @@ export const useLiveWebSocket = (
           if (!reconnectTimer) {
             const delay = Math.min(BASE_RECONNECT_DELAY * Math.pow(2, reconnectAttempt), MAX_RECONNECT_DELAY);
             reconnectAttempt++;
-            console.log(`[LiveWS] Reconnecting in ${delay / 1000}s (attempt ${reconnectAttempt})`);
+            debugLog(`[LiveWS] Reconnecting in ${delay / 1000}s (attempt ${reconnectAttempt})`);
             reconnectTimer = setTimeout(() => {
               reconnectTimer = null;
               openConnection();

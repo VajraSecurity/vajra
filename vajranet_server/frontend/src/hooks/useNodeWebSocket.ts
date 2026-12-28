@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { NODES_WS_BASE } from '../api/urls';
 import { secureUUID, stripLineBreaks } from '../lib/utils';
+import { debugLog } from '../lib/debugLog';
 
 interface WebSocketMessage {
   type: 'agent' | 'osquery';
@@ -150,7 +151,7 @@ export const useNodeWebSocket = (
 
         ws.onopen = () => {
           if (!mountedRef.current) { ws?.close(); return; }
-          console.log(`[WebSocket] Connected for host: ${hostIdentifier}`);
+          debugLog(`[WebSocket] Connected for host: ${hostIdentifier}`);
           connectionWasOpen = true;
           reconnectAttempt = 0; // reset backoff on successful connect
           setConnected(true);
@@ -221,7 +222,7 @@ export const useNodeWebSocket = (
             return;
           }
 
-          console.log(`[WebSocket] Disconnected (code: ${event.code}, reason: ${event.reason})`);
+          debugLog(`[WebSocket] Disconnected (code: ${event.code}, reason: ${event.reason})`);
           setConnected(false);
           wsRef.current = null;
           rejectAllPending('WebSocket disconnected');
@@ -231,7 +232,7 @@ export const useNodeWebSocket = (
           if (!reconnectTimer) {
             const delay = Math.min(BASE_RECONNECT_DELAY * Math.pow(2, reconnectAttempt), MAX_RECONNECT_DELAY);
             reconnectAttempt++;
-            console.log(`[WebSocket] Reconnecting in ${delay / 1000}s (attempt ${reconnectAttempt})`);
+            debugLog(`[WebSocket] Reconnecting in ${delay / 1000}s (attempt ${reconnectAttempt})`);
             reconnectTimer = setTimeout(() => {
               reconnectTimer = null;
               openConnection();

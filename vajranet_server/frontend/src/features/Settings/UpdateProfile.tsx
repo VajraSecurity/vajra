@@ -8,6 +8,7 @@ import { sanitizeUserForCache } from '../../services/auth';
 import ProfileSetup from '../../components/kokonutui/avatar-picker';
 import { Meteors } from '../../components/ui/meteors';
 import { InlineSpinner } from '@/components/ui/loading';
+import { debugLog } from '@/lib/debugLog';
 
 function getErrorMessage(err: unknown, fallback: string): string {
   if (isAxiosError<{ message?: string }>(err)) {
@@ -39,9 +40,7 @@ export default function UpdateProfile() {
     const fetchProfile = async () => {
       try {
         const res = await getProfile(); // Cookie-based GET
-        if (import.meta.env.DEV) {
-          console.log("Profile API response:", res);
-        }
+        debugLog("Profile API response:", res);
 
 
         if (res?.data) {
