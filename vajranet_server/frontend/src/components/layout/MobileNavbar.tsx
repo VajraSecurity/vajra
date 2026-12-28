@@ -79,15 +79,29 @@ const MobileNavbar = () => {
   const handleDownloadAgent = useCallback(() => {
     setMoreOpen(false);
     const userAgent = window.navigator.userAgent.toLowerCase();
-    const downloadUrl = userAgent.includes('win')
-      ? import.meta.env.VITE_WINDOWS_AGENT_INSTALLER_URL
-      : userAgent.includes('linux') && !userAgent.includes('android')
-        ? import.meta.env.VITE_LINUX_AGENT_INSTALLER_URL
-        : null;
-    if (!downloadUrl) {
+    const isWindows = userAgent.includes('win');
+    const isLinux = userAgent.includes('linux') && !userAgent.includes('android');
+
+    if (!isWindows && !isLinux) {
       showToast('Agent download is not available for this device. Please use a Windows or Linux desktop.', 'error');
       return;
     }
+
+    const downloadUrl = isWindows
+      ? import.meta.env.VITE_WINDOWS_AGENT_INSTALLER_URL
+      : import.meta.env.VITE_LINUX_AGENT_INSTALLER_URL;
+
+    if (!downloadUrl) {
+      const osLabel = isWindows ? 'Windows' : 'Linux';
+      console.error(
+        isWindows
+          ? 'VITE_WINDOWS_AGENT_INSTALLER_URL not configured'
+          : 'VITE_LINUX_AGENT_INSTALLER_URL not configured',
+      );
+      showToast(`${osLabel} agent download is not available right now. Please contact your administrator.`, 'error');
+      return;
+    }
+
     const link = document.createElement('a');
     link.href = downloadUrl;
     link.download = '';
