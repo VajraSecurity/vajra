@@ -26,6 +26,12 @@ import { fetchPowerShellOutputs, parsePsObjectList, SIGNATURE_MAX_AGE_DAYS } fro
 // the pattern here (fetchPowerShellOutputs above comes from certinComplianceChecks.ts).
 import { fetchUsbStatusForCompliance, BASELINE_FRESHNESS_DAYS, ALERT_EVIDENCE_WINDOW_DAYS } from './utils/sebiComplianceChecks';
 import {
+  evaluateWindowsUpdateHistory,
+  extractWindowsUpdateHistoryRows,
+  windowsUpdateFetchFailedCheck,
+  windowsUpdateNotWindowsCheck,
+} from './utils/windowsUpdateCompliance';
+import {
   PieChart, Pie, Cell, Tooltip as RTooltip, Legend,
   LineChart, Line, XAxis, YAxis, CartesianGrid, ResponsiveContainer,
 } from 'recharts';
@@ -1013,113 +1019,23 @@ async function staticComplianceChecks(
           //     guard and is load-bearing: an old KB superseded by a later cumulative is not an
           //     open failure, and flagging it would be a fabricated failure.
           //   * 'InProgress' is neither a success nor a failure and is not scored.
-          // FIXME(shared-module): this evaluator now exists in two hand-copied places. It should
-          // be extracted into a module both registers import, as fetchUsbStatusForCompliance was.
           {
             const isWindows = /windows/i.test(String(detailNode.os_name ?? detailNode.os_platform ?? node.os_name ?? node.os_platform ?? ''));
             if (!isWindows) {
-              checks['12'] = {
-                compliant: false,
-                assessed: false,
-                reason: 'This is not a Windows endpoint, so the Windows Update record this check reads does not exist for it and patch currency on this node was not measured.',
-                detail: 'Not assessed — not a Windows endpoint',
-              };
+              checks['12'] = windowsUpdateNotWindowsCheck();
             } else {
               try {
                 const historyRes = await updateHistoryPromise;
-                const historyPayload = historyRes.data as { status?: string; data?: unknown[] } | null;
-                const historyRows = historyPayload?.status === 'Success' && Array.isArray(historyPayload.data)
-                  ? historyPayload.data as Array<Record<string, unknown>>
-                  : [];
-
-                const titleOf = (row: Record<string, unknown>) => String(row.title ?? '').trim();
-                const codeOf = (row: Record<string, unknown>) => String(row.result_code ?? '').trim().toLowerCase();
-                const dateOf = (row: Record<string, unknown>) => {
-                  const n = Number(String(row.date ?? '').trim());
-                  return Number.isFinite(n) && n > 0 ? n : null;
-                };
-                const kbOf = (row: Record<string, unknown>) => (titleOf(row).match(/KB\d{5,}/i)?.[0] || titleOf(row) || 'untitled update');
-                const SIGNATURE_RE = /security intelligence update|antimalware platform|definition update/i;
-                const QUALITY_RE = /cumulative update|servicing stack|security update|\.net framework|feature update|^windows \d+, version/i;
-
-                const substantive = historyRows.filter((row) => !SIGNATURE_RE.test(titleOf(row)));
-                const quality = substantive.filter((row) => QUALITY_RE.test(titleOf(row)));
-                const lastOkSec = quality
-                  .filter((row) => codeOf(row) === 'succeeded')
-                  .reduce<number | null>((acc, row) => {
-                    const d = dateOf(row);
-                    return d !== null && (acc === null || d > acc) ? d : acc;
-                  }, null);
-
-                const attemptsByUpdate = new Map<string, Array<Record<string, unknown>>>();
-                quality.forEach((row) => {
-                  const id = String(row.update_id ?? '').trim() || titleOf(row);
-                  const list = attemptsByUpdate.get(id);
-                  if (list) list.push(row);
-                  else attemptsByUpdate.set(id, [row]);
-                });
-                const outstanding: Array<{ label: string; when: number | null }> = [];
-                attemptsByUpdate.forEach((attempts) => {
-                  if (attempts.some((row) => codeOf(row) === 'succeeded')) return;
-                  const newest = attempts.reduce((best, row) => {
-                    const d = dateOf(row);
-                    const bd = dateOf(best);
-                    return d !== null && (bd === null || d > bd) ? row : best;
-                  }, attempts[0]);
-                  const code = codeOf(newest);
-                  if (code !== 'failed' && code !== 'aborted') return;
-                  const when = dateOf(newest);
-                  // Supersession guard — see the block comment above.
-                  if (lastOkSec !== null && (when === null || when <= lastOkSec)) return;
-                  outstanding.push({ label: kbOf(newest), when });
-                });
-
-                const nowSec = Math.floor(Date.now() / 1000);
-                if (historyRows.length === 0) {
-                  checks['12'] = {
-                    compliant: false,
-                    assessed: false,
-                    reason: 'Vajra read back no Windows Update history for this node, so whether operating-system patches are applied within the recency window was not measured. An empty update history is not evidence that the node is unpatched.',
-                    detail: 'Not assessed — no Windows Update history',
-                  };
-                } else if (outstanding.length > 0) {
-                  const newestFailure = outstanding.reduce<number | null>((acc, o) => (
-                    o.when !== null && (acc === null || o.when > acc) ? o.when : acc
-                  ), null);
-                  const names = outstanding.slice(0, 8).map((o) => o.label).join(', ');
-                  checks['12'] = {
-                    compliant: false,
-                    reason: `${outstanding.length} operating-system quality/security update${outstanding.length !== 1 ? 's have' : ' has'} never installed successfully on this node and ${outstanding.length !== 1 ? 'their' : 'its'} most recent attempt failed: ${names}${outstanding.length > 8 ? `, and ${outstanding.length - 8} more` : ''}${newestFailure !== null ? `. The most recent failure was recorded on ${fmtDateTime(newestFailure)}` : ''}. Updates already superseded by a later successful cumulative are excluded, so ${outstanding.length !== 1 ? 'these are' : 'this is'} still outstanding. Unresolved failed patches leave known vulnerabilities unmitigated.`,
-                    detail: `${outstanding.length} failed OS update${outstanding.length !== 1 ? 's' : ''} outstanding`,
-                  };
-                } else if (lastOkSec !== null) {
-                  const daysOld = (nowSec - lastOkSec) / 86400;
-                  checks['12'] = daysOld <= 30
-                    ? {
-                      compliant: true,
-                      reason: `The newest operating-system quality/security update on this node installed successfully on ${fmtDateTime(lastOkSec)} (${Math.round(daysOld)} day${Math.round(daysOld) !== 1 ? 's' : ''} ago), within Vajra's default 30-day patch recency threshold, and no OS update is recorded as failing without a later success. The threshold is a Vajra platform default, not an IRDAI-mandated deadline — Annexure III names no figure. Microsoft Defender signature refreshes are excluded from this measurement.`,
-                      detail: `Last OS patch ${Math.round(daysOld)} day${Math.round(daysOld) !== 1 ? 's' : ''} ago`,
-                    }
-                    : {
-                      compliant: false,
-                      reason: `The newest operating-system quality/security update on this node installed successfully on ${fmtDateTime(lastOkSec)}, ${Math.round(daysOld)} days ago — beyond Vajra's default 30-day patch recency threshold, which is a Vajra platform default rather than an IRDAI-mandated deadline. Microsoft Defender signature refreshes are excluded from this measurement, so recent signature activity does not offset it.`,
-                      detail: `${Math.round(daysOld)} days since last OS patch`,
-                    };
-                } else {
-                  checks['12'] = {
-                    compliant: false,
-                    assessed: false,
-                    reason: `The Windows Update history Vajra holds for this node (${historyRows.length} record${historyRows.length !== 1 ? 's' : ''}) contains no operating-system quality-update record — only Defender signature refreshes and application packages — so patch currency was not measured. Signature freshness is not evidence of patch currency in either direction.`,
-                    detail: 'Not assessed — no OS quality-update record',
-                  };
-                }
+                checks['12'] = evaluateWindowsUpdateHistory(
+                  extractWindowsUpdateHistoryRows(historyRes.data),
+                  {
+                    emptyHistoryPhrase: 'operating-system patches are applied within the recency window',
+                    compliantThresholdClause: 'not an IRDAI-mandated deadline — Annexure III names no figure',
+                    nonCompliantThresholdClause: 'an IRDAI-mandated deadline',
+                  },
+                );
               } catch {
-                checks['12'] = {
-                  compliant: false,
-                  assessed: false,
-                  reason: 'Vajra could not fetch the Windows Update history for this node — the request failed before any update data was returned — so patch currency on this node was not measured.',
-                  detail: 'Not assessed — update history fetch failed',
-                };
+                checks['12'] = windowsUpdateFetchFailedCheck();
               }
             }
           }
